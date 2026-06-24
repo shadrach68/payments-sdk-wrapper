@@ -9,6 +9,7 @@ export class CoreEngine {
   private rpcServer: rpc.Server;
   private isRunning: boolean = false;
   private retryCount: number = 0;
+  private timeoutId?: NodeJS.Timeout;
   private readonly MAX_RETRIES = 10;
   private readonly INITIAL_BACKOFF = 1000;
 
@@ -36,7 +37,7 @@ export class CoreEngine {
    * Starts the real-time state streaming listener using Soroban RPC.
    * Handles reconnection logic and exponential backoff.
    */
-  public async startListener(): Promise<void> {
+  public startListener(): void {
     if (this.isRunning) return;
     this.isRunning = true;
     this.retryCount = 0;
@@ -49,24 +50,29 @@ export class CoreEngine {
    * Main listener loop.
    */
   private async listen(): Promise<void> {
-    while (this.isRunning) {
-      try {
-        await this.streamStateUpdates();
-        this.retryCount = 0; // Reset retry count on successful interaction
-      } catch (error) {
-        console.error('RPC Listener connection error:', error);
-        
-        if (this.retryCount >= this.MAX_RETRIES) {
-          console.error('Max reconnection retries reached. Stopping listener.');
-          this.stopListener();
-          break;
-        }
+    if (!this.isRunning) return;
 
-        await this.performReconnection();
-      }
+    try {
+      await this.streamStateUpdates();
+      this.retryCount = 0; // Reset retry count on successful interaction
       
-      // Control polling frequency
-      await new Promise(resolve => setTimeout(resolve, 3000));
+      if (this.isRunning) {
+        this.timeoutId = setTimeout(() => this.listen(), 3000);
+      }
+    } catch (error) {
+      console.error('RPC Listener connection error:', error);
+      
+      if (this.retryCount >= this.MAX_RETRIES) {
+        console.error('Max reconnection retries reached. Stopping listener.');
+        this.stopListener();
+        return;
+      }
+
+      await this.performReconnection();
+      
+      if (this.isRunning) {
+        this.listen();
+      }
     }
   }
 
@@ -93,7 +99,9 @@ export class CoreEngine {
     this.retryCount++;
     const delay = this.INITIAL_BACKOFF * Math.pow(2, this.retryCount - 1);
     console.log(`Reconnecting to RPC server (Attempt ${this.retryCount}/${this.MAX_RETRIES}) in ${delay}ms...`);
-    await new Promise(resolve => setTimeout(resolve, delay));
+    return new Promise(resolve => {
+      this.timeoutId = setTimeout(resolve, delay);
+    });
   }
 
   /**
@@ -101,6 +109,10 @@ export class CoreEngine {
    */
   public stopListener(): void {
     this.isRunning = false;
+    if (this.timeoutId) {
+      clearTimeout(this.timeoutId);
+      this.timeoutId = undefined;
+    }
     console.log('RPC Listener stopped.');
   }
 }
